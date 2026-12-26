@@ -1,0 +1,53 @@
+import numpy as np
+from trust_gate import simulate, run_filter, T_ATTACK, T_ATTACK_END, GNSS_EVERY
+
+
+def stats(attack, seed=0):
+    s = simulate(seed, attack)
+    est, trust, alarm = run_filter(s)
+    t = s["t"]
+    m = (t >= T_ATTACK) & (t < T_ATTACK_END)
+    err = np.linalg.norm(est - s["pos"], axis=1)
+    fix = np.arange(len(t)) % GNSS_EVERY == 0
+    hit = np.where(alarm & fix & (t >= T_ATTACK))[0]
+    return s, err, trust, t[hit[0]] - T_ATTACK if len(hit) else np.inf, m
+
+
+def test_converges_on_clean_data():
+    s, err, trust, _, _ = stats(None)
+    assert err[len(err) // 4:].mean() < 4.0          # beats raw GNSS noise (~4.2 m)
+    assert trust.min() >= 0 and trust.max() <= 1
+
+
+def test_no_false_alarms_on_clean_data():
+    fa = []
+    for seed in range(10):
+        s = simulate(seed)
+        _, _, alarm = run_filter(s)
+        fa.append(alarm[::GNSS_EVERY].mean())
+    assert np.mean(fa) < 0.01
+
+
+def test_carryoff_detected_and_beats_raw():
+    lat, gated, raw = [], [], []
+    for seed in range(7):                            # median over seeds: one noise draw can be unlucky
+        s, err, trust, l, m = stats("carryoff", seed)
+        lat.append(l); gated.append(np.sqrt((err[m] ** 2).mean()))
+        raw.append(np.sqrt((np.linalg.norm(s["gnss"] - s["pos"], axis=1)[m & (np.arange(len(m)) % GNSS_EVERY == 0)] ** 2).mean()))
+    assert np.median(lat) < 30 and np.median(gated) < np.median(raw)
+
+
+def test_jump_detected_immediately_and_rejected():
+    s, err, trust, lat, m = stats("jump")
+    assert lat <= 1.0 and err[m].max() < 20 and trust[m][20] < 0.5
+
+
+def test_jamming_falls_back_to_dead_reckoning():
+    s, err, trust, lat, m = stats("jamming")
+    assert lat <= 1.0 and trust[m].max() == 0.0 and err[m].max() < 30
+
+
+def test_recovers_after_jump_and_jamming():
+    for a in ("jump", "jamming"):
+        s, err, trust, _, _ = stats(a)
+        assert err[-100:].mean() < 5 and trust[-1] == 1.0
