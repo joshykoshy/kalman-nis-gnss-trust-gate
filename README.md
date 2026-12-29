@@ -12,7 +12,7 @@ An 8-state extended Kalman filter (position, velocity, accelerometer bias, headi
 python -m venv .venv
 # Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-pytest -q                # 6 tests
+pytest -q                # 7 tests
 python run_eval.py       # table + trust_gate_results.png
 ```
 Files: `trust_gate.py` (simulator, dead reckoning, filter and gate), `run_eval.py`, `test_trust_gate.py`.
@@ -24,8 +24,8 @@ A from-scratch 8-state EKF with a statistical gate and trust score, evaluated ov
 ## Results (median of 20 seeds, attack window 100-160 s, RMS position error in metres)
 | scenario | gated KF | raw GNSS | pure INS | detection latency | false alarm |
 |---|---|---|---|---|---|
-| clean | 1.7 | 9.2 | 567.8 | - | 0.35% |
-| carry-off (1 m/s ramp) | 20.9 | 30.8 | 255.7 | 18 s | - |
+| clean | 1.8 | 9.2 | 567.8 | - | 0.37% |
+| carry-off (1 m/s ramp) | 14.9 | 30.8 | 255.7 | 18 s | - |
 | jump (80 m) | 6.7 | 75.1 | 255.7 | 0 s | - |
 | jamming (60 s) | 6.7 | 509.2 (last fix held) | 255.7 | 0 s | - |
 
@@ -33,12 +33,22 @@ A from-scratch 8-state EKF with a statistical gate and trust score, evaluated ov
 
 Plot: `trust_gate_results.png` (error and trust over time for each attack, seed 0).
 
+### Effect of the rewind
+80 new seeds (200-279). The rewind length and rule were chosen on other seeds (100-139).
+
+| scenario | RMS error in attack, off -> on (median, m) | over 10 m off at the end, off -> on |
+|---|---|---|
+| clean | 1.4 -> 1.4 | 0 -> 1 of 80 |
+| carry-off | 18.0 -> 10.6 | 48 -> 15 of 80 |
+| jump | 6.8 -> 7.1 | 0 -> 0 of 80 |
+| jamming | 6.8 -> 6.6 | 0 -> 0 of 80 |
+
 ## Known limits (honest)
-- Carry-off is the hard case: the filter follows the ramp for about 18 s before the window NIS trips, so its error is only about a third lower than raw GNSS. It stays under raw GNSS but is not near the clean figure. For some seeds (e.g. seed 0) the filter absorbs enough of the ramp that it stays locked out after the attack ends and does not recover within the run. Jump and jamming recover once the attack stops.
+- Carry-off is the hard case: the filter follows the ramp for about 18 s before the window NIS trips. It then rewinds 20 s and replays the IMU, which halves the raw GNSS error but does not reach the clean figure. Some runs still lock out after the attack (seed 0 in the plot is one).
+- The rewind has a price: on clean data a false trip now throws away 20 s of good fixes. This made 1 of 80 clean runs drift away.
 - Re-opening the gate trades off against persistent spoofing: while blind, velocity uncertainty grows (`SA_BLIND`) so a true fix can come back in. A held spoof offset would also be re-accepted eventually.
 - Simulated data only: constant sensor biases, Gaussian noise, no real TEXBAT or flight logs. The tuning (`SA_PROC`, bias random walks, thresholds) was done on this simulator.
 
-## 3 ideas to extend it
-1. State rollback: snapshot (x, P) every second and, on alarm, restore the state from before the window and replay the IMU. That removes the contamination from the ramp and fixes the carry-off lock-out.
-2. Run it on real data: feed it fixes from a recorded spoofing dataset (e.g. TEXBAT), or PX4 SITL logs, and expose the trust score over MAVLink.
-3. Add a CUSUM or sequential probability ratio test next to the window NIS for faster slow-ramp detection, and compare ROC curves.
+## Ideas to extend it
+1. Run it on real data: feed it fixes from a recorded spoofing dataset (e.g. TEXBAT), or PX4 SITL logs, and expose the trust score over MAVLink.
+2. Add a CUSUM or sequential probability ratio test next to the window NIS for faster slow-ramp detection, and compare ROC curves.
