@@ -1,5 +1,7 @@
 # Kalman Trust Gate: IMU-aided GNSS spoof rejection with an NIS test
 
+![Kalman Trust Gate: deciding how far a drone should trust its GPS](docs/cover.png)
+
 A 2D loosely coupled INS/GNSS Kalman filter (NumPy only). The IMU drives the prediction at 10 Hz; a 1 Hz GNSS fix is fused only if its Normalized Innovation Squared (NIS, chi-square) test passes. The test also yields a 0-1 trust score. When trust is low the filter dead-reckons on the IMU. It is the "how far do we trust GPS" stage of a drone spoofing-defence pipeline.
 
 ## What it does
