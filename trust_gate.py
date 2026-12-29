@@ -10,6 +10,7 @@ DOF = 2 * WIN
 W_LO, W_HI = DOF + 1.6 * (2 * DOF) ** .5, DOF + 4 * (2 * DOF) ** .5  # window NIS sum: trust 1 below W_LO, 0 above W_HI (~chi2 99.9%)
 T_ATTACK, T_ATTACK_END = 100.0, 160.0   # attack window (s)
 SA_BLIND = 0.1            # extra accel noise (m/s^2) while the gate is closed
+ROLLBACK = 20             # fixes (s) to rewind when the window NIS trips slowly; about the carry-off latency
 SA_PROC = 0.03            # accel process noise std (m/s^2)
 
 
@@ -55,9 +56,11 @@ def dead_reckon(sim):
     return sim["pos"][0] + np.cumsum(v, axis=0) * DT
 
 
-def run_filter(sim, gate=True):
+def run_filter(sim, gate=True, rollback=True):
     """Loosely coupled KF: IMU predict @10 Hz, GNSS update @1 Hz gated by NIS.
-    Returns est pos (n,2), trust (n,), alarm (n,) bool (True = fix rejected/missing)."""
+    Returns est pos (n,2), trust (n,), alarm (n,) bool (True = fix rejected/missing).
+    rollback: when the window NIS trips, rewind ROLLBACK fixes and replay the IMU without GNSS,
+    so fixes that were fused before the alarm no longer bend the state. Past estimates are not rewritten."""
     n = len(sim["t"])
     # state: [pos(2), vel(2), accel bias body(2), heading, gyro bias]
     x = np.r_[sim["pos"][0], sim["vel"][0], 0.0, 0.0, sim["psi0"], 0.0]
@@ -67,11 +70,11 @@ def run_filter(sim, gate=True):
     Q = sa**2 * G @ G.T + np.diag([0, 0, 0, 0, sb**2 * DT, sb**2 * DT, (SIG_GYRO * DT) ** 2, sg**2 * DT])
     H = np.eye(2, 8); Rm = np.eye(2) * SIG_GNSS**2
     est, trust, alarm = np.zeros((n, 2)), np.ones(n), np.zeros(n, bool)
-    nis_hist, cur_trust, cur_alarm = [], 1.0, False
-    for k in range(n):
-        psi = x[6]
-        R = rot(psi)
-        dR = np.array([[-np.sin(psi), -np.cos(psi)], [np.cos(psi), -np.sin(psi)]])
+    nis_hist, cur_trust, cur_alarm, tripped = [], 1.0, False, False
+
+    def predict(x, P, k, blind):
+        R = rot(x[6])
+        dR = np.array([[-R[1, 0], -R[0, 0]], [R[0, 0], -R[1, 0]]])
         u = sim["acc"][k] - x[4:6]
         a = R @ u
         F = np.eye(8); F[0, 2] = F[1, 3] = DT
@@ -81,8 +84,13 @@ def run_filter(sim, gate=True):
         x = np.r_[x[:2] + x[2:4] * DT + a * DT**2 / 2, x[2:4] + a * DT, x[4:6],
                   x[6] + (sim["gyro"][k] - x[7]) * DT, x[7]]
         P = F @ P @ F.T + Q
-        if cur_alarm:                                  # blind: velocity uncertainty grows so a true fix can re-open the gate
+        if blind:                                      # velocity uncertainty grows so a true fix can re-open the gate
             P[2, 2] += SA_BLIND**2 * DT**2; P[3, 3] += SA_BLIND**2 * DT**2
+        return x, P
+
+    past = []                                          # (k, x, P) after each of the last ROLLBACK fixes
+    for k in range(n):
+        x, P = predict(x, P, k, cur_alarm)
         z = sim["gnss"][k]
         if k % GNSS_EVERY == 0:
             if np.isnan(z[0]):                         # jammed: no fix at all
@@ -94,10 +102,18 @@ def run_filter(sim, gate=True):
                 nis_hist = (nis_hist + [nis])[-WIN:]
                 w = sum(nis_hist) * WIN / len(nis_hist)
                 cur_trust = float(np.clip((W_HI - w) / (W_HI - W_LO), 0, 1))
-                cur_alarm = nis > CHI2_FIX or cur_trust == 0.0
+                was_tripped, tripped = tripped, cur_trust == 0.0
+                slow = w - nis * WIN / len(nis_hist) > W_LO   # suspicious even without this fix: bad fixes were already fused (a jump is not)
+                if gate and rollback and tripped and not was_tripped and past and slow:
+                    k0, x, P = past[0]
+                    for j in range(k0 + 1, k + 1):
+                        x, P = predict(x, P, j, True)
+                    past = []
+                cur_alarm = nis > CHI2_FIX or tripped
                 if not gate or not cur_alarm:          # fuse only trusted fixes
                     K = P @ H.T @ np.linalg.inv(S)
                     x = x + K @ y
                     P = (np.eye(8) - K @ H) @ P
+            past = (past + [(k, x, P)])[-ROLLBACK:]
         est[k], trust[k], alarm[k] = x[:2], cur_trust, cur_alarm
     return est, trust, alarm

@@ -1,6 +1,6 @@
 scenario    RMS gated   RMS raw   RMS INS  latency s  false alarm  (median of 20 seeds)
-clean             1.7       9.2     567.8          -        0.35%
-carryoff         20.9      30.8     255.7       18.0            -
+clean             1.8       9.2     567.8          -        0.37%
+carryoff         14.9      30.8     255.7       18.0            -
 jump              6.7      75.1     255.7        0.0            -
 jamming           6.7     509.2     255.7        0.0            -
 saved trust_gate_results.png
