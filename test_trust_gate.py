@@ -51,3 +51,18 @@ def test_recovers_after_jump_and_jamming():
     for a in ("jump", "jamming"):
         s, err, trust, _, _ = stats(a)
         assert err[-100:].mean() < 5 and trust[-1] == 1.0
+
+
+def test_rollback_reduces_carryoff_lockout_and_leaves_jump_alone():
+    def run(attack, rollback):                       # (RMS error in the attack, error at the end), per seed
+        out = []
+        for seed in range(20):
+            s = simulate(seed, attack)
+            err = np.linalg.norm(run_filter(s, rollback=rollback)[0] - s["pos"], axis=1)
+            m = (s["t"] >= T_ATTACK) & (s["t"] < T_ATTACK_END)
+            out.append((np.sqrt((err[m] ** 2).mean()), err[-100:].mean()))
+        return np.array(out)
+    old, new = run("carryoff", False), run("carryoff", True)
+    assert np.median(new[:, 0]) < np.median(old[:, 0])
+    assert (new[:, 1] > 10).sum() < (old[:, 1] > 10).sum()
+    assert np.median(run("jump", True)[:, 0]) < 1.1 * np.median(run("jump", False)[:, 0])
