@@ -1,0 +1,54 @@
+1. SETTINGS: seeds 100-139, clean seeds 1000-2499 (117 h)
+   scalar CUSUM drift 2.5: threshold  27.64, mean latency 35.3 s
+   scalar CUSUM drift 3.0: threshold  18.42, mean latency 32.2 s
+   scalar CUSUM drift 3.5: threshold  14.69, mean latency 31.8 s
+   scalar CUSUM drift 4.0: threshold  12.38, mean latency 32.9 s
+   vector CUSUM drift 0.4: threshold  16.72, mean latency 36.0 s
+   vector CUSUM drift 0.6: threshold  10.27, mean latency 28.4 s
+   vector CUSUM drift 0.8: threshold   6.96, mean latency 24.0 s
+   vector CUSUM drift 1.0: threshold   5.16, mean latency 23.7 s
+   vector CUSUM drift 1.2: threshold   4.05, mean latency 24.7 s
+detector               threshold  false trips  per hour             0.5 m/s             1.0 m/s             2.0 m/s
+window NIS (old)           45.30          138      1.18     inf s, 32 missed    15.0 s,  2 missed     9.0 s, 15 missed
+scalar CUSUM k=3.5         14.69          138      1.18     inf s, 30 missed    14.5 s,  2 missed     8.0 s, 12 missed
+vector CUSUM k=1.0          5.16          138      1.18    34.5 s, 16 missed    10.0 s,  1 missed     7.5 s, 11 missed
+   run_filter uses drift 1.0, threshold 5.15; this run found 1.0, 5.16
+
+2. REPORT: seeds 200-279, clean seeds 5000-6499 (117 h). Median latency, runs missed of 80
+detector               threshold  false trips  per hour             0.5 m/s             1.0 m/s             2.0 m/s
+window NIS (old)           45.30          139      1.19     inf s, 69 missed    18.0 s,  3 missed     inf s, 42 missed
+scalar CUSUM k=3.5         14.69          160      1.37     inf s, 72 missed    19.5 s,  8 missed     8.0 s, 24 missed
+vector CUSUM k=1.0          5.15          137      1.17     inf s, 45 missed    11.0 s,  0 missed     7.0 s, 18 missed
+   0.5 m/s: missed but shut out by the single-fix gate: window 0 of 69, vector CUSUM 0 of 45
+   1.0 m/s: missed but shut out by the single-fix gate: window 0 of 3, vector CUSUM 0 of 0
+   2.0 m/s: missed but shut out by the single-fix gate: window 42 of 42, vector CUSUM 18 of 18
+   Same comparison with the fixes the gate rejected left in (thresholds set again on the calibration seeds):
+detector               threshold  false trips  per hour             0.5 m/s             1.0 m/s             2.0 m/s
+window NIS (old)           45.30          248      2.13     inf s, 63 missed    16.0 s,  2 missed     7.0 s,  0 missed
+scalar CUSUM k=3.5         15.60          263      2.25     inf s, 66 missed    17.5 s,  4 missed     6.0 s,  0 missed
+vector CUSUM k=1.0          4.93          266      2.28    43.5 s, 38 missed    10.0 s,  0 missed     6.0 s,  0 missed
+
+3. WHOLE FILTER, before -> after. Seeds 200-279; the long clean rows use 1000 seeds each
+scenario           slow test          median RMS m  over 10 m at end  median first alarm  fixes rejected
+clean              window                      1.7          1 of   80                 -           0.67%
+clean              CUSUM                       1.7          0 of   80                 -           0.89%
+clean              CUSUM, no rewind            1.7          0 of   80                 -           0.52%
+clean 5000-5999    window                      1.7          9 of 1000                 -           0.74%
+clean 5000-5999    CUSUM                       1.7         12 of 1000                 -           0.87%
+clean 1000-1999    window                      1.7          2 of 1000                 -           0.42%
+clean 1000-1999    CUSUM                       1.7         17 of 1000                 -           1.00%
+carry-off 0.5 m/s  window                     16.2         67 of   80            60.0 s          41.94%
+carry-off 0.5 m/s  CUSUM                      16.0         45 of   80            60.0 s          34.50%
+carry-off 0.5 m/s  CUSUM, no rewind           16.1         68 of   80            54.5 s          46.46%
+carry-off 1.0 m/s  window                     10.6         15 of   80            14.0 s          24.82%
+carry-off 1.0 m/s  CUSUM                       9.1          5 of   80            10.5 s          21.73%
+carry-off 1.0 m/s  CUSUM, no rewind           11.7         29 of   80            10.5 s          36.58%
+carry-off 2.0 m/s  window                      9.7          1 of   80             6.0 s          21.55%
+carry-off 2.0 m/s  CUSUM                       8.3          0 of   80             6.0 s          21.07%
+carry-off 2.0 m/s  CUSUM, no rewind            8.7          4 of   80             6.0 s          25.45%
+jump               window                      7.1          0 of   80             0.0 s          23.10%
+jump               CUSUM                       6.8          0 of   80             0.0 s          20.52%
+jump               CUSUM, no rewind            6.8          0 of   80             0.0 s          20.40%
+jamming            window                      6.6          0 of   80             0.0 s          20.12%
+jamming            CUSUM                       6.8          0 of   80             0.0 s          20.52%
+jamming            CUSUM, no rewind            6.8          0 of   80             0.0 s          20.40%
