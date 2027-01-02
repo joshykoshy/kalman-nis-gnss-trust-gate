@@ -8,9 +8,10 @@ CHI2_FIX = 13.82          # chi2(2 dof) 99.9% : single-fix gate
 WIN = 10                  # fixes in sliding NIS window (2*WIN dof)
 DOF = 2 * WIN
 W_LO, W_HI = DOF + 1.6 * (2 * DOF) ** .5, DOF + 4 * (2 * DOF) ** .5  # window NIS sum: trust 1 below W_LO, 0 above W_HI (~chi2 99.9%)
+CUS_K, CUS_H = 1.0, 5.15  # vector CUSUM on the whitened innovation: drift and trip limit (from ramp_study.py)
 T_ATTACK, T_ATTACK_END = 100.0, 160.0   # attack window (s)
 SA_BLIND = 0.1            # extra accel noise (m/s^2) while the gate is closed
-ROLLBACK = 20             # fixes (s) to rewind when the window NIS trips slowly; about the carry-off latency
+ROLLBACK = 20             # fixes (s) to rewind when the slow test trips; covers the usual 1 m/s carry-off latency
 SA_PROC = 0.03            # accel process noise std (m/s^2)
 
 
@@ -19,9 +20,9 @@ def rot(psi):
     return np.array([[c, -s], [s, c]])
 
 
-def simulate(seed=0, attack=None):
+def simulate(seed=0, attack=None, ramp=1.0):
     """Return dict: truth, IMU (acc_body, gyro), GNSS fixes (NaN = none), t.
-    attack in {None, 'carryoff', 'jump', 'jamming'}."""
+    attack in {None, 'carryoff', 'jump', 'jamming'}; ramp is the carryoff speed (m/s)."""
     rng = np.random.default_rng(seed)
     t = np.arange(0, T_END, DT)
     n = len(t)
@@ -39,8 +40,8 @@ def simulate(seed=0, attack=None):
     idx = np.arange(0, n, GNSS_EVERY)
     gnss[idx] = pos[idx] + rng.normal(0, SIG_GNSS, (len(idx), 2))
     on = (t >= T_ATTACK) & (t < T_ATTACK_END)
-    if attack == "carryoff":      # 1.0 m/s ramp, drags the fix away
-        gnss += np.outer(np.where(on, 1.0 * (t - T_ATTACK), 0), [0.8, 0.6])
+    if attack == "carryoff":      # slow ramp, drags the fix away
+        gnss += np.outer(np.where(on, ramp * (t - T_ATTACK), 0), [0.8, 0.6])
     elif attack == "jump":        # sudden 80 m offset, held
         gnss += np.outer(on * 80.0, [0.8, 0.6])
     elif attack == "jamming":     # no fixes during the attack window
@@ -56,10 +57,19 @@ def dead_reckon(sim):
     return sim["pos"][0] + np.cumsum(v, axis=0) * DT
 
 
-def run_filter(sim, gate=True, rollback=True):
+def cusum_step(c, e, k=CUS_K):
+    """Add whitened innovation e to the running vector c, then shrink its length by k (last axis = x, y).
+    Noise points everywhere and cancels; a ramp pushes the same way fix after fix, so c grows."""
+    c = c + e
+    return c * np.maximum(0, 1 - k / np.maximum(np.linalg.norm(c, axis=-1, keepdims=True), 1e-12))
+
+
+def run_filter(sim, gate=True, rollback=True, slow_test="cusum", log=None):
     """Loosely coupled KF: IMU predict @10 Hz, GNSS update @1 Hz gated by NIS.
     Returns est pos (n,2), trust (n,), alarm (n,) bool (True = fix rejected/missing).
-    rollback: when the window NIS trips, rewind ROLLBACK fixes and replay the IMU without GNSS,
+    slow_test: 'cusum', 'window' (the older NIS window trip) or None (single-fix gate only).
+    log: optional list that receives the whitened innovation of every fix.
+    rollback: when the slow test trips, rewind ROLLBACK fixes and replay the IMU without GNSS,
     so fixes that were fused before the alarm no longer bend the state. Past estimates are not rewritten."""
     n = len(sim["t"])
     # state: [pos(2), vel(2), accel bias body(2), heading, gyro bias]
@@ -71,6 +81,7 @@ def run_filter(sim, gate=True, rollback=True):
     H = np.eye(2, 8); Rm = np.eye(2) * SIG_GNSS**2
     est, trust, alarm = np.zeros((n, 2)), np.ones(n), np.zeros(n, bool)
     nis_hist, cur_trust, cur_alarm, tripped = [], 1.0, False, False
+    c, held = np.zeros(2), 0                           # CUSUM vector, fixes since it tripped
 
     def predict(x, P, k, blind):
         R = rot(x[6])
@@ -99,11 +110,26 @@ def run_filter(sim, gate=True, rollback=True):
                 y = z - H @ x
                 S = H @ P @ H.T + Rm
                 nis = float(y @ np.linalg.solve(S, y))
+                e = np.linalg.solve(np.linalg.cholesky(S), y)   # whitened: unit variance, direction kept
+                if log is not None:
+                    log.append(e)
                 nis_hist = (nis_hist + [nis])[-WIN:]
                 w = sum(nis_hist) * WIN / len(nis_hist)
-                cur_trust = float(np.clip((W_HI - w) / (W_HI - W_LO), 0, 1))
-                was_tripped, tripped = tripped, cur_trust == 0.0
-                slow = w - nis * WIN / len(nis_hist) > W_LO   # suspicious even without this fix: bad fixes were already fused (a jump is not)
+                was_tripped = tripped
+                if slow_test == "cusum":
+                    held += 1
+                    if tripped:                        # the window decides when to re-open: blind drift also pushes one way and would hold the CUSUM up
+                        tripped = held < WIN or w > W_HI
+                    elif nis <= CHI2_FIX:              # fixes the gate rejects are not fused, so they are no evidence of a slow drag
+                        c = cusum_step(c, e)
+                        if np.linalg.norm(c) > CUS_H:
+                            tripped, held, c = True, 0, np.zeros(2)
+                    slow = True
+                    cur_trust = 0.0 if tripped or nis > CHI2_FIX else float(np.clip(2 - 2 * np.linalg.norm(c) / CUS_H, 0, 1))
+                else:
+                    cur_trust = float(np.clip((W_HI - w) / (W_HI - W_LO), 0, 1))
+                    tripped = slow_test == "window" and cur_trust == 0.0
+                    slow = w - nis * WIN / len(nis_hist) > W_LO   # suspicious even without this fix: bad fixes were already fused (a jump is not)
                 if gate and rollback and tripped and not was_tripped and past and slow:
                     k0, x, P = past[0]
                     for j in range(k0 + 1, k + 1):
